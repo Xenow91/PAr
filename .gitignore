@@ -1,0 +1,37 @@
+# Python & environnements virtuels
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Jupyter & Colab
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# Poids et caches Hugging Face / moteurs
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.onnx
+hf_cache/
+.cache/
+wandb/
+
+# Sorties brutes lourdes de Colab / cluster (les résultats analytiques et synthèses restent suivis)
+results/raw_runs/
+*.log
+*.tmp
+
+# OS & éditeurs
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

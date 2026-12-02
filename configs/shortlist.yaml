@@ -1,0 +1,51 @@
+# Configuration de référence pour la shortlist PAr 170 (cible GPU 24 Go, 100 % Mamba-2 vs Transformer)
+
+vram_budgets_gb: [12, 16, 20, 24]
+state_only_budgets_gb: [4, 8, 10, 12]
+engine_overhead_gb: 1.5
+
+defaults:
+  dtype_weights: bf16
+  dtype_kv: bf16
+  dtype_ssm: fp32
+  dtype_conv: bf16
+
+prm:
+  slug: skywork_prm_1_5b
+  hf_id: Skywork/Skywork-o1-Open-PRM-Qwen-2.5-1.5B
+  role: prm
+  approx_params_b: 1.54
+  notes: "PRM commun (~1.5B) comptabilisé dans le budget VRAM total."
+
+models:
+  - slug: qwen3_4b
+    label: Qwen3-4B
+    hf_id: Qwen/Qwen3-4B
+    family: transformer
+    arch_kind: transformer
+    pair: pair_4b_sequential
+    notes: "Paire 1 (4B, <think>) : Transformer dense GQA, mode think/no_think."
+
+  - slug: nemotron3_nano_4b
+    label: Nemotron-3-Nano-4B
+    hf_id: nvidia/NVIDIA-Nemotron-3-Nano-4B-BF16
+    family: hybrid
+    arch_kind: hybrid_sequential
+    pair: pair_4b_sequential
+    notes: "Paire 1 (4B, <think>) : Hybride séquentiel Mamba-2 + Attention (Nemotron-H), référence vLLM/SGLang."
+
+  - slug: smollm3_3b
+    label: SmolLM3-3B
+    hf_id: HuggingFaceTB/SmolLM3-3B
+    family: transformer
+    arch_kind: transformer
+    pair: pair_3b_parallel
+    notes: "Paire 2 (3B, CoT/no_think) : Transformer dense GQA + NoPE, mode think/no_think."
+
+  - slug: falcon_h1_3b
+    label: Falcon-H1-3B-Instruct
+    hf_id: tiiuae/Falcon-H1-3B-Instruct
+    family: hybrid
+    arch_kind: hybrid_parallel
+    pair: pair_3b_parallel
+    notes: "Paire 2 (3B, CoT) : Hybride parallèle Mamba-2 + Attention, filet de sécurité sans <think> verbeux."
