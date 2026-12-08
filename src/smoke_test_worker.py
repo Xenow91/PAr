@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import inspect
 import json
+import re
 import subprocess
 import time
 import traceback
@@ -130,6 +132,31 @@ def query_nvidia_smi_used_mib() -> float | None:
         return None
 
 
+def _invoke_with_kwarg_fallback(
+    fn: Any,
+    kwargs: dict[str, Any],
+    warnings: list[str],
+    label: str,
+    protected_keys: tuple[str, ...] = ("model", "model_path"),
+    max_retries: int = 4,
+) -> Any:
+    """Invoke engine constructor and drop rejected optional keyword arguments cleanly."""
+    for _ in range(max_retries + 1):
+        try:
+            return fn(**kwargs)
+        except TypeError as exc:
+            msg = str(exc)
+            match = re.search(r"unexpected keyword argument '([^']+)'", msg)
+            if match:
+                bad_key = match.group(1)
+                if bad_key in kwargs and bad_key not in protected_keys:
+                    val = kwargs.pop(bad_key)
+                    warnings.append(f"Dropped rejected {label} arg '{bad_key}={val}' after TypeError.")
+                    continue
+            raise
+    return fn(**kwargs)
+
+
 def resolve_model_entry(shortlist_path: Path, model_slug: str | None, hf_id: str | None) -> dict[str, Any]:
     """Resolve model metadata from shortlist.yaml or fallback to raw hf_id."""
     if model_slug:
@@ -200,27 +227,25 @@ def run_vllm_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[str,
         llm_kwargs["mamba_cache_mode"] = "align"
         llm_kwargs["mamba_ssm_cache_dtype"] = args.mamba_ssm_cache_dtype
 
-    # Filter kwargs against installed LLM signature so flag mismatches are logged explicitly
+    # Filter kwargs against installed LLM signature and EngineArgs dataclass fields
     sig_params = inspect.signature(LLM.__init__).parameters
     accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
     if not accepts_varkw:
-        unsupported = [k for k in list(llm_kwargs) if k not in sig_params]
-        for k in unsupported:
+        for k in [k for k in list(llm_kwargs) if k not in sig_params and k != "model"]:
             result["warnings"].append(f"Dropped unsupported LLM arg: {k}={llm_kwargs.pop(k)}")
 
-    t0 = time.perf_counter()
     try:
-        llm = LLM(**llm_kwargs)
-    except TypeError as exc:
-        # Some vLLM builds forward kwargs to EngineArgs; drop hybrid-specific flags if rejected
-        dropped = []
-        for opt in ("mamba_cache_mode", "mamba_ssm_cache_dtype"):
-            if opt in llm_kwargs:
-                dropped.append(f"{opt}={llm_kwargs.pop(opt)}")
-        if not dropped:
-            raise
-        result["warnings"].append(f"Retry without {dropped} after TypeError: {exc}")
-        llm = LLM(**llm_kwargs)
+        from vllm.engine.arg_utils import EngineArgs  # noqa: WPS433
+
+        if dataclasses.is_dataclass(EngineArgs):
+            valid_engine_fields = {f.name for f in dataclasses.fields(EngineArgs)}
+            for k in [k for k in list(llm_kwargs) if k not in valid_engine_fields and k != "model"]:
+                result["warnings"].append(f"Dropped non-EngineArgs arg: {k}={llm_kwargs.pop(k)}")
+    except Exception:  # noqa: BLE001
+        pass
+
+    t0 = time.perf_counter()
+    llm = _invoke_with_kwarg_fallback(LLM, llm_kwargs, result["warnings"], label="vLLM")
     load_time = time.perf_counter() - t0
 
     # Warmup (populates shared prefix blocks)
@@ -303,17 +328,7 @@ def run_sglang_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[st
             result["warnings"].append(f"Dropped unsupported Engine arg: {k}={engine_kwargs.pop(k)}")
 
     t0 = time.perf_counter()
-    try:
-        engine = sgl.Engine(**engine_kwargs)
-    except TypeError as exc:
-        dropped = []
-        for opt in ("disable_cuda_graph", "attention_backend"):
-            if opt in engine_kwargs:
-                dropped.append(f"{opt}={engine_kwargs.pop(opt)}")
-        if not dropped:
-            raise
-        result["warnings"].append(f"Retry without {dropped} after TypeError: {exc}")
-        engine = sgl.Engine(**engine_kwargs)
+    engine = _invoke_with_kwarg_fallback(sgl.Engine, engine_kwargs, result["warnings"], label="SGLang")
     load_time = time.perf_counter() - t0
 
     try:
@@ -380,12 +395,20 @@ def run_hf_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[str, A
         tokenizer.pad_token = tokenizer.eos_token
     tokenizer.padding_side = "left"
 
-    model = AutoModelForCausalLM.from_pretrained(
-        entry["hf_id"],
-        torch_dtype=torch_dtype,
-        device_map="auto",
-        trust_remote_code=True,
-    )
+    try:
+        model = AutoModelForCausalLM.from_pretrained(
+            entry["hf_id"],
+            dtype=torch_dtype,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+    except TypeError:
+        model = AutoModelForCausalLM.from_pretrained(
+            entry["hf_id"],
+            torch_dtype=torch_dtype,
+            device_map="auto",
+            trust_remote_code=True,
+        )
     model.eval()
     load_time = time.perf_counter() - t0
 
@@ -447,12 +470,21 @@ def run_prm_smoke(prm_entry: dict[str, Any], args: argparse.Namespace) -> dict[s
     hf_id = prm_entry["hf_id"]
     t0 = time.perf_counter()
     tokenizer = AutoTokenizer.from_pretrained(hf_id, trust_remote_code=True)
-    model = AutoModel.from_pretrained(
-        hf_id,
-        torch_dtype=torch_dtype,
-        device_map="auto",
-        trust_remote_code=True,
-    )
+    try:
+        model = AutoModel.from_pretrained(
+            hf_id,
+            dtype=torch_dtype,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+    except TypeError:
+        model = AutoModel.from_pretrained(
+            hf_id,
+            torch_dtype=torch_dtype,
+            device_map="auto",
+            trust_remote_code=True,
+        )
+    model.config.use_cache = False
     model.eval()
     load_time = time.perf_counter() - t0
 
@@ -467,7 +499,7 @@ def run_prm_smoke(prm_entry: dict[str, Any], args: argparse.Namespace) -> dict[s
     t1 = time.perf_counter()
     with torch.inference_mode():
         inputs = tokenizer(sample_text, return_tensors="pt").to(model.device)
-        outputs = model(**inputs)
+        outputs = model(**inputs, use_cache=False)
     score_time = time.perf_counter() - t1
 
     # Extract summary info cleanly regardless of Skywork custom PRM return structure
@@ -478,6 +510,10 @@ def run_prm_smoke(prm_entry: dict[str, Any], args: argparse.Namespace) -> dict[s
     else:
         tensor_out = outputs[0]
 
+    sample_score: float | None = None
+    if hasattr(tensor_out, "float"):
+        sample_score = round(float(tensor_out.float().mean().item()), 6)
+
     return {
         "status": "OK",
         "role": "prm",
@@ -487,6 +523,7 @@ def run_prm_smoke(prm_entry: dict[str, Any], args: argparse.Namespace) -> dict[s
         "load_time_s": round(load_time, 2),
         "forward_time_s": round(score_time, 4),
         "output_shape": list(tensor_out.shape) if hasattr(tensor_out, "shape") else str(type(tensor_out)),
+        "sample_score": sample_score,
         "nvidia_smi_used_mib": query_nvidia_smi_used_mib(),
         "torch_peak_allocated_gib": round(torch.cuda.max_memory_allocated() / (1024 ** 3), 3)
         if torch.cuda.is_available()
@@ -526,7 +563,13 @@ def main() -> int:
         shortlist = yaml.safe_load(args.shortlist.read_text(encoding="utf-8"))
         prm_entry = shortlist["prm"]
         out_path = args.output_dir / f"prm_{prm_entry['slug']}.json"
-        payload: dict[str, Any] = {"slug": prm_entry["slug"], "hf_id": prm_entry["hf_id"], "gpu": gpu_info}
+        payload: dict[str, Any] = {
+            "engine": "prm",
+            "role": "prm",
+            "slug": prm_entry["slug"],
+            "hf_id": prm_entry["hf_id"],
+            "gpu": gpu_info,
+        }
         try:
             payload.update(run_prm_smoke(prm_entry, args))
             exit_code = 0
