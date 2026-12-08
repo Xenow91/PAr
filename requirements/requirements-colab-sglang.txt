@@ -1,0 +1,5 @@
+# Session Colab / Kaggle avec SGLang (redémarrer le runtime après une session vLLM).
+-r requirements-base.txt
+sglang[all]
+datasets>=3.0
+math-verify>=0.7

@@ -1,0 +1,11 @@
+# Poste local sans GPU NVIDIA (Mac Apple Silicon / CPU) — Étape 3 hors-GPU :
+# découpage en étapes, scoring PRM 1,5B (CPU / MPS), génération MLX, tests.
+-r requirements-base.txt
+torch>=2.5
+transformers>=4.53
+accelerate>=1.0
+datasets>=3.0
+math-verify>=0.7
+pytest>=8.0
+# Génération locale quantifiée (Apple Silicon uniquement)
+mlx-lm>=0.26; sys_platform == "darwin" and platform_machine == "arm64"

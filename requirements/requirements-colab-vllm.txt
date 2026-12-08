@@ -1,0 +1,6 @@
+# Session Colab / Kaggle avec vLLM (torch est fourni et épinglé par vLLM).
+# Ne pas mélanger avec requirements-colab-sglang.txt dans la même session.
+-r requirements-base.txt
+vllm
+datasets>=3.0
+math-verify>=0.7
