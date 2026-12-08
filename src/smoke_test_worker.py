@@ -1,4 +1,4 @@
-"""Isolated subprocess smoke-test worker for Colab Pro L4 (Step 2 / L1.1)."""
+"""Isolated subprocess smoke-test worker for Colab (L4 / A100 / G4 / T4, Step 2 / L1.1)."""
 
 from __future__ import annotations
 
@@ -69,6 +69,53 @@ def query_gpu_info() -> dict[str, Any]:
     return info
 
 
+def detect_gpu_profile() -> dict[str, Any]:
+    """Detect GPU compute capability and VRAM profile (lazy-importing torch)."""
+    profile: dict[str, Any] = {
+        "cuda_available": False,
+        "cc_major": 0,
+        "cc_minor": 0,
+        "total_vram_gib": 0.0,
+        "supports_bf16": False,
+        "is_low_vram": True,
+    }
+    try:
+        import torch  # noqa: WPS433
+
+        if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            vram_gib = round(props.total_memory / (1024 ** 3), 2)
+            profile.update(
+                {
+                    "cuda_available": True,
+                    "cc_major": int(props.major),
+                    "cc_minor": int(props.minor),
+                    "total_vram_gib": vram_gib,
+                    "supports_bf16": (props.major, props.minor) >= (8, 0),
+                    "is_low_vram": vram_gib < 18.0,
+                }
+            )
+    except Exception:  # noqa: BLE001
+        pass
+    return profile
+
+
+def resolve_runtime_dtype(requested_dtype: str, gpu_profile: dict[str, Any], warnings: list[str]) -> str:
+    """Resolve effective dtype ('bfloat16' or 'float16') based on GPU compute capability."""
+    cc_str = f"{gpu_profile['cc_major']}.{gpu_profile['cc_minor']}"
+    if requested_dtype == "auto":
+        if gpu_profile.get("supports_bf16"):
+            return "bfloat16"
+        if gpu_profile.get("cuda_available"):
+            warnings.append(f"Auto-selected float16 on CC {cc_str} (bf16 requires CC >= 8.0).")
+            return "float16"
+        return "bfloat16"
+
+    if requested_dtype == "bfloat16" and gpu_profile.get("cuda_available") and not gpu_profile.get("supports_bf16"):
+        warnings.append(f"bfloat16 explicitly requested on CC {cc_str} (< 8.0); hardware lacks native bf16.")
+    return requested_dtype
+
+
 def query_nvidia_smi_used_mib() -> float | None:
     """Return current GPU memory used (MiB) from nvidia-smi."""
     try:
@@ -109,22 +156,44 @@ def run_vllm_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[str,
     import vllm  # noqa: WPS433
     from vllm import LLM, SamplingParams  # noqa: WPS433
 
+    warnings: list[str] = []
+    gpu_profile = detect_gpu_profile()
+    dtype_str = resolve_runtime_dtype(args.dtype, gpu_profile, warnings)
+
+    effective_max_len = args.max_model_len
+    use_eager = False
+    if (gpu_profile["cuda_available"] and not gpu_profile["supports_bf16"]) or (
+        gpu_profile["cuda_available"] and gpu_profile["is_low_vram"]
+    ):
+        use_eager = True
+        if effective_max_len > 4096:
+            effective_max_len = 4096
+            warnings.append(
+                f"Low-VRAM / CC<8.0 safeguard: capped max_model_len to {effective_max_len} and enabled enforce_eager=True."
+            )
+        else:
+            warnings.append("Low-VRAM / CC<8.0 safeguard: enabled enforce_eager=True.")
+
     result: dict[str, Any] = {
         "engine_version": getattr(vllm, "__version__", "unknown"),
-        "warnings": [],
+        "warnings": warnings,
         "prefix_cache_requested": True,
+        "dtype_used": dtype_str,
+        "effective_max_model_len": effective_max_len,
     }
 
     llm_kwargs: dict[str, Any] = {
         "model": entry["hf_id"],
-        "dtype": "bfloat16",
+        "dtype": dtype_str,
         "trust_remote_code": True,
         "enable_prefix_caching": True,
         "swap_space": 0,
         "gpu_memory_utilization": args.gpu_memory_utilization,
-        "max_model_len": args.max_model_len,
+        "max_model_len": effective_max_len,
         "kv_cache_dtype": args.kv_cache_dtype,
     }
+    if use_eager:
+        llm_kwargs["enforce_eager"] = True
 
     is_hybrid = entry.get("family") == "hybrid"
     if is_hybrid:
@@ -194,20 +263,38 @@ def run_sglang_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[st
     import sglang as sgl  # noqa: WPS433
     import torch  # noqa: WPS433
 
+    warnings: list[str] = []
+    gpu_profile = detect_gpu_profile()
+    dtype_str = resolve_runtime_dtype(args.dtype, gpu_profile, warnings)
+
+    effective_max_len = args.max_model_len
+    low_cc_or_vram = (gpu_profile["cuda_available"] and not gpu_profile["supports_bf16"]) or (
+        gpu_profile["cuda_available"] and gpu_profile["is_low_vram"]
+    )
+    if low_cc_or_vram and effective_max_len > 4096:
+        effective_max_len = 4096
+        warnings.append(f"Low-VRAM / CC<8.0 safeguard: capped context_length to {effective_max_len}.")
+
     result: dict[str, Any] = {
         "engine_version": getattr(sgl, "__version__", "unknown"),
-        "warnings": [],
+        "warnings": warnings,
         "prefix_cache_requested": True,
+        "dtype_used": dtype_str,
+        "effective_max_model_len": effective_max_len,
     }
 
     engine_kwargs: dict[str, Any] = {
         "model_path": entry["hf_id"],
-        "dtype": "bfloat16",
+        "dtype": dtype_str,
         "trust_remote_code": True,
         "mem_fraction_static": min(args.gpu_memory_utilization, 0.82),
-        "context_length": args.max_model_len,
+        "context_length": effective_max_len,
         "disable_radix_cache": False,
     }
+    if gpu_profile["cuda_available"] and not gpu_profile["supports_bf16"]:
+        engine_kwargs["disable_cuda_graph"] = True
+        engine_kwargs["attention_backend"] = "triton"
+        warnings.append("CC < 8.0 safeguard: set disable_cuda_graph=True and attention_backend='triton'.")
 
     sig_params = inspect.signature(sgl.Engine.__init__).parameters
     accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
@@ -216,7 +303,17 @@ def run_sglang_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[st
             result["warnings"].append(f"Dropped unsupported Engine arg: {k}={engine_kwargs.pop(k)}")
 
     t0 = time.perf_counter()
-    engine = sgl.Engine(**engine_kwargs)
+    try:
+        engine = sgl.Engine(**engine_kwargs)
+    except TypeError as exc:
+        dropped = []
+        for opt in ("disable_cuda_graph", "attention_backend"):
+            if opt in engine_kwargs:
+                dropped.append(f"{opt}={engine_kwargs.pop(opt)}")
+        if not dropped:
+            raise
+        result["warnings"].append(f"Retry without {dropped} after TypeError: {exc}")
+        engine = sgl.Engine(**engine_kwargs)
     load_time = time.perf_counter() - t0
 
     try:
@@ -260,15 +357,21 @@ def run_sglang_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[st
 
 
 def run_hf_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
-    """Load model directly with Hugging Face Transformers in bf16 (fallback / baseline)."""
+    """Load model directly with Hugging Face Transformers in resolved dtype (fallback / baseline)."""
     import torch  # noqa: WPS433
     import transformers  # noqa: WPS433
     from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: WPS433
 
+    warnings: list[str] = ["HF Transformers fallback: no radix/paged prefix sharing."]
+    gpu_profile = detect_gpu_profile()
+    dtype_str = resolve_runtime_dtype(args.dtype, gpu_profile, warnings)
+    torch_dtype = torch.float16 if dtype_str == "float16" else torch.bfloat16
+
     result: dict[str, Any] = {
         "engine_version": getattr(transformers, "__version__", "unknown"),
-        "warnings": ["HF Transformers fallback: no radix/paged prefix sharing."],
+        "warnings": warnings,
         "prefix_cache_requested": False,
+        "dtype_used": dtype_str,
     }
 
     t0 = time.perf_counter()
@@ -279,7 +382,7 @@ def run_hf_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[str, A
 
     model = AutoModelForCausalLM.from_pretrained(
         entry["hf_id"],
-        torch_dtype=torch.bfloat16,
+        torch_dtype=torch_dtype,
         device_map="auto",
         trust_remote_code=True,
     )
@@ -331,17 +434,22 @@ def run_hf_smoke(entry: dict[str, Any], args: argparse.Namespace) -> dict[str, A
     return result
 
 
-def run_prm_smoke(prm_entry: dict[str, Any]) -> dict[str, Any]:
-    """Verify loading the 1.5B PRM in bf16 and scoring a 3-step math trace."""
+def run_prm_smoke(prm_entry: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    """Verify loading the 1.5B PRM in resolved dtype and scoring a 3-step math trace."""
     import torch  # noqa: WPS433
     from transformers import AutoModel, AutoTokenizer  # noqa: WPS433
+
+    warnings: list[str] = []
+    gpu_profile = detect_gpu_profile()
+    dtype_str = resolve_runtime_dtype(args.dtype, gpu_profile, warnings)
+    torch_dtype = torch.float16 if dtype_str == "float16" else torch.bfloat16
 
     hf_id = prm_entry["hf_id"]
     t0 = time.perf_counter()
     tokenizer = AutoTokenizer.from_pretrained(hf_id, trust_remote_code=True)
     model = AutoModel.from_pretrained(
         hf_id,
-        torch_dtype=torch.bfloat16,
+        torch_dtype=torch_dtype,
         device_map="auto",
         trust_remote_code=True,
     )
@@ -374,6 +482,8 @@ def run_prm_smoke(prm_entry: dict[str, Any]) -> dict[str, Any]:
         "status": "OK",
         "role": "prm",
         "hf_id": hf_id,
+        "dtype_used": dtype_str,
+        "warnings": warnings,
         "load_time_s": round(load_time, 2),
         "forward_time_s": round(score_time, 4),
         "output_shape": list(tensor_out.shape) if hasattr(tensor_out, "shape") else str(type(tensor_out)),
@@ -393,6 +503,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUT_DIR, help="Directory to write JSON reports.")
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.85, help="Engine VRAM fraction.")
     parser.add_argument("--max-model-len", type=int, default=8192, help="Maximum context length for smoke test.")
+    parser.add_argument(
+        "--dtype",
+        choices=["auto", "bfloat16", "float16"],
+        default="auto",
+        help="Model weights/compute dtype ('auto' selects bfloat16 on CC >= 8.0 and float16 on T4/CC < 8.0).",
+    )
     parser.add_argument("--kv-cache-dtype", type=str, default="auto", help="KV cache dtype (auto, fp8, ...).")
     parser.add_argument("--mamba-ssm-cache-dtype", type=str, default="float32", help="Mamba SSM state dtype.")
     parser.add_argument("--test-prm", action="store_true", help="Test loading and forward pass of the 1.5B PRM.")
@@ -412,7 +528,7 @@ def main() -> int:
         out_path = args.output_dir / f"prm_{prm_entry['slug']}.json"
         payload: dict[str, Any] = {"slug": prm_entry["slug"], "hf_id": prm_entry["hf_id"], "gpu": gpu_info}
         try:
-            payload.update(run_prm_smoke(prm_entry))
+            payload.update(run_prm_smoke(prm_entry, args))
             exit_code = 0
         except Exception as exc:  # noqa: BLE001
             payload.update({"status": "FAIL", "error": f"{type(exc).__name__}: {exc}", "traceback": traceback.format_exc()})
