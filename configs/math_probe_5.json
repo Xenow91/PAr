@@ -1,0 +1,37 @@
+[
+  {
+    "id": "p1_l1_algebra",
+    "level": 1,
+    "topic": "Algebra",
+    "problem": "If $3x - 5 = 16$ and $2y + x = 15$, what is the value of $x^2 - y^2$?",
+    "ground_truth": "33"
+  },
+  {
+    "id": "p2_l2_number_theory",
+    "level": 2,
+    "topic": "Number Theory",
+    "problem": "What is the remainder when $2^{2025}$ is divided by $7$?",
+    "ground_truth": "1"
+  },
+  {
+    "id": "p3_l3_counting",
+    "level": 3,
+    "topic": "Counting & Probability",
+    "problem": "How many 4-digit positive integers have strictly increasing digits from left to right (for example, $1359$ and $2468$)?",
+    "ground_truth": "126"
+  },
+  {
+    "id": "p4_l4_polynomial",
+    "level": 4,
+    "topic": "Intermediate Algebra",
+    "problem": "Let $p(x) = x^3 - 9x^2 + kx - 24$ be a cubic polynomial whose three roots form an increasing arithmetic progression of positive integers. Find the value of $k$.",
+    "ground_truth": "26"
+  },
+  {
+    "id": "p5_l5_number_theory",
+    "level": 5,
+    "topic": "Number Theory",
+    "problem": "Find the number of ordered pairs of positive integers $(a, b)$ such that $\\frac{1}{a} + \\frac{1}{b} = \\frac{1}{12}$.",
+    "ground_truth": "15"
+  }
+]
