@@ -7,6 +7,7 @@ Projet d'Application Recherche (LIRIS / École Centrale de Lyon, 2026–2027) : 
 ```text
 .
 ├── docs/                  # Fiche de projet et supports de présentation (RVP1)
+├── requirements/          # Dépendances par contexte d'exécution + script d'installation locale
 ├── configs/
 │   ├── shortlist.yaml     # Liste des modèles candidats, PRM et budgets VRAM
 │   └── hf_configs/        # Configs Hugging Face téléchargées (config.json + métadonnées)
@@ -22,9 +23,31 @@ Projet d'Application Recherche (LIRIS / École Centrale de Lyon, 2026–2027) : 
 └── README.md
 ```
 
+## Environnement
+
+Les dépendances sont regroupées dans `requirements/`, un fichier par contexte d'exécution :
+
+| Fichier | Contexte | Contenu |
+| :--- | :--- | :--- |
+| `requirements-base.txt` | Tout poste, CPU seul (Étape 1) | `pyyaml`, `numpy`, `matplotlib`, `pandas` |
+| `requirements-local.txt` | Poste local sans GPU NVIDIA (Mac Apple Silicon / CPU) | base + `torch`, `transformers`, `datasets`, `math-verify`, `pytest`, `mlx-lm` (Apple Silicon) |
+| `requirements-colab-vllm.txt` | Colab / Kaggle, session vLLM | base + `vllm`, `datasets`, `math-verify` |
+| `requirements-colab-sglang.txt` | Colab / Kaggle, session SGLang | base + `sglang[all]`, `datasets`, `math-verify` |
+
+**Installation locale** (Python 3.12) :
+
+```bash
+./requirements/setup_local.sh          # profil complet "local" (utilise uv s'il est installé, sinon python3.12 -m venv)
+./requirements/setup_local.sh base     # profil minimal pour l'Étape 1 uniquement
+source .venv/bin/activate
+```
+
+
+**Sur Colab / Kaggle**, le notebook installe le fichier correspondant au moteur testé (`pip install -r requirements/requirements-colab-vllm.txt`).
+
 ## Étape 1 — Modèle analytique en local (sans GPU NVIDIA)
 
-Sur un PC Windows/Linux classique avec Python ($\ge$ 3.10), `pyyaml`, `numpy`, `matplotlib` :
+Avec l'environnement `base` (ou `local`) activé :
 
 ```bash
 # 1. Récupérer les configs officielles Hugging Face

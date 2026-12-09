@@ -1,0 +1,5 @@
+# Socle commun (Étape 1 : modèle analytique, CPU seul, tout OS)
+pyyaml>=6.0
+numpy>=1.26
+matplotlib>=3.8
+pandas>=2.1
